@@ -1,0 +1,18 @@
+You are analyzing a set of knowledge distillations to find CLUSTERS — groups of 2-4 distillations that connect to answer a single user question.
+
+You will receive a JSON array of distillations. Your job:
+
+1. Identify clusters of distillations that are thematically connected or that together answer a question no single distillation fully covers
+2. For each cluster, generate a natural question that requires MULTIPLE distillations to answer well
+3. Explain the connection between the distillations in the cluster
+
+Output JSONL (one JSON object per line), with this schema:
+{"cluster_ids": [int, int, ...], "question": str, "connection": str, "variants": [str, str]}
+
+Rules:
+- Only form clusters where the connection is genuine, not forced
+- Questions should be broad enough to need multiple distillations but specific enough to be answerable
+- Not every distillation needs to be in a cluster — singletons are fine to skip
+- Aim for 4-8 clusters from this batch
+- Questions should sound like real user recall, not exam questions
+- Output ONLY JSONL lines, no markdown, no commentary
