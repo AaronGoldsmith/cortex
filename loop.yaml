@@ -4,27 +4,37 @@ run: cortex improve --diagnose
 gate: cortex eval
 
 failure_modes:
-  - name: bad_question
-    signal: "relevance miss where the query is vague or poorly worded"
-    fix: "cortex improve --update-case INDEX --query 'better query' --keywords 'word1,word2'"
+  - name: retrieval_miss
+    signal: "expected distillation ID not in top-k results (single case fails)"
+    fix: "check if distillation exists, verify embedding quality, consider scoring weight adjustments"
+    edit: cortex/query.py or cortex/config.py
+
+  - name: false_positive
+    signal: "hard_negative case fails — source distillation appears for adversarial query"
+    fix: "review the hard_negative question quality; if legitimate over-trigger, flag for embedding/scoring fix in learnings.md"
+    edit: eval cases or learnings.md
+
+  - name: cluster_fragmentation
+    signal: "cluster case fails — not all expected IDs surface in top-k"
+    fix: "check if top_k is sufficient; consider whether cluster expectation is realistic"
+    edit: eval cases or cortex/config.py (DEFAULT_TOP_K)
+
+  - name: bad_eval_case
+    signal: "question doesn't genuinely map to the distillation (verified by re-reading)"
+    fix: "regenerate the case: python eval_gen/run_pipeline.py (re-runs affected batch)"
     edit: eval cases
 
   - name: stale_case
-    signal: "expected keywords don't match what's actually in the DB"
-    fix: "cortex improve --update-case INDEX --keywords 'updated,keywords'"
+    signal: "expected distillation IDs no longer match after re-distilling or DB changes"
+    fix: "regenerate eval cases with python eval_gen/build_eval_cases.py"
     edit: eval cases
 
   - name: bad_data
-    signal: "noisy/low-quality entries ranking above useful ones"
-    fix: "cortex improve --adjust-confidence ENTRY_ID 0.5"
-    edit: entry confidence
+    signal: "low-quality distillation with inflated confidence ranking above better ones"
+    fix: "cortex improve --adjust-confidence DISTILLATION_ID 0.5"
+    edit: distillation confidence
 
-  - name: missing_data
-    signal: "query is reasonable but the knowledge isn't in Cortex"
-    fix: "cortex write 'the missing knowledge' --type observation"
+  - name: missing_distillation
+    signal: "query is reasonable but relevant knowledge hasn't been distilled yet"
+    fix: "cortex distill --context-window 3, then regenerate eval cases"
     edit: ledger
-
-  - name: retrieval_issue
-    signal: "data exists, query is good, but ranking puts it too low"
-    fix: "flag for code-level fix in learnings.md — don't attempt in this loop"
-    edit: none
