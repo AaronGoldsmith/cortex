@@ -466,6 +466,7 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
     """Tools for the eval-auditor agent to diagnose and fix weak spots."""
     from cortex.db import get_connection
     from cortex.eval import EVAL_CASES_PATH, load_eval_cases, run_eval, save_eval_cases
+    from cortex.query import query as do_query
 
     _ensure_initialized()
 
@@ -479,21 +480,34 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
 
         report = run_eval(conn, cases, top_k=5)
 
+        # Re-run queries to capture result IDs for diagnosis
+        case_result_ids = {}
+        for i, case in enumerate(cases):
+            results = do_query(conn, case.pick_query(), top_k=5)
+            case_result_ids[i] = [r.get("id") for r in results]
+
         # Output structured diagnosis for the agent
         failures = []
         for i, cr in enumerate(report.case_results):
             if not cr.relevance_hit or cr.precision < 0.4:
-                failures.append({
+                failure = {
                     "index": i,
                     "query": cr.case.query,
                     "description": cr.case.description,
-                    "expected_keywords": cr.case.expected_keywords,
-                    "answer": cr.case.answer,
+                    "case_type": cr.case.case_type,
+                    "expected_ids": cr.case.expected_distillation_ids,
+                    "anti_ids": cr.case.anti_distillation_ids,
+                    "result_ids": case_result_ids.get(i, []),
                     "relevance_hit": cr.relevance_hit,
                     "precision": cr.precision,
                     "noise": cr.noise,
                     "top_result": cr.top_result_preview,
-                })
+                }
+                # For legacy keyword cases
+                if cr.case.expected_keywords:
+                    failure["expected_keywords"] = cr.case.expected_keywords
+                    failure["answer"] = cr.case.answer
+                failures.append(failure)
 
         click.echo(json.dumps({
             "summary": {
@@ -534,14 +548,25 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
         return
 
     if adjust_confidence:
-        entry_id, new_conf = adjust_confidence
+        item_id, new_conf = adjust_confidence
+        item_id = int(item_id)
         conn = get_connection(DB_PATH)
-        conn.execute(
-            "UPDATE entries SET confidence = ? WHERE id = ?",
-            (new_conf, int(entry_id)),
-        )
-        conn.commit()
-        click.echo(f"Entry {int(entry_id)} confidence -> {new_conf}")
+        # Try distillations first, then entries
+        row = conn.execute("SELECT id FROM distillations WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE distillations SET confidence = ? WHERE id = ?",
+                (new_conf, item_id),
+            )
+            conn.commit()
+            click.echo(f"Distillation D{item_id} confidence -> {new_conf}")
+        else:
+            conn.execute(
+                "UPDATE entries SET confidence = ? WHERE id = ?",
+                (new_conf, item_id),
+            )
+            conn.commit()
+            click.echo(f"Entry E{item_id} confidence -> {new_conf}")
         conn.close()
         return
 

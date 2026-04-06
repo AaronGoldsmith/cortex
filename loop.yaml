@@ -6,27 +6,27 @@ gate: cortex eval
 failure_modes:
   - name: retrieval_miss
     signal: "expected distillation ID not in top-k results (single case fails)"
-    fix: "check if distillation exists, verify embedding quality, consider scoring weight adjustments"
-    edit: cortex/query.py or cortex/config.py
+    fix: "cortex feedback d{EXPECTED_ID} yes --context 'should rank for: {QUERY}' — boosts confidence; if competing distillation crowds it out, also: cortex feedback d{RESULT_ID} no"
+    edit: distillation confidence
 
   - name: false_positive
-    signal: "hard_negative case fails — source distillation appears for adversarial query"
-    fix: "review the hard_negative question quality; if legitimate over-trigger, flag for embedding/scoring fix in learnings.md"
-    edit: eval cases or learnings.md
+    signal: "hard_negative case fails — anti_id appears in result_ids"
+    fix: "cortex feedback d{ANTI_ID} no --context 'over-triggers for: {QUERY}'"
+    edit: distillation confidence
 
   - name: cluster_fragmentation
     signal: "cluster case fails — not all expected IDs surface in top-k"
-    fix: "check if top_k is sufficient; consider whether cluster expectation is realistic"
-    edit: eval cases or cortex/config.py (DEFAULT_TOP_K)
+    fix: "cortex feedback d{MISSING_ID} yes --context 'should co-rank with {OTHER_IDS} for: {QUERY}'"
+    edit: distillation confidence
 
   - name: bad_eval_case
     signal: "question doesn't genuinely map to the distillation (verified by re-reading)"
-    fix: "regenerate the case: python eval_gen/run_pipeline.py (re-runs affected batch)"
+    fix: "cortex improve --remove-case INDEX — only after confirming by reading the distillation"
     edit: eval cases
 
   - name: stale_case
     signal: "expected distillation IDs no longer match after re-distilling or DB changes"
-    fix: "regenerate eval cases with python eval_gen/build_eval_cases.py"
+    fix: "python eval_gen/run_pipeline.py && python eval_gen/build_eval_cases.py"
     edit: eval cases
 
   - name: bad_data
@@ -36,5 +36,5 @@ failure_modes:
 
   - name: missing_distillation
     signal: "query is reasonable but relevant knowledge hasn't been distilled yet"
-    fix: "cortex distill --context-window 3, then regenerate eval cases"
+    fix: "cortex distill --context-window 3 && python eval_gen/run_pipeline.py && python eval_gen/build_eval_cases.py"
     edit: ledger
