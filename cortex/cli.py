@@ -466,7 +466,6 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
     """Tools for the eval-auditor agent to diagnose and fix weak spots."""
     from cortex.db import get_connection
     from cortex.eval import EVAL_CASES_PATH, load_eval_cases, run_eval, save_eval_cases
-    from cortex.query import query as do_query
 
     _ensure_initialized()
 
@@ -480,12 +479,6 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
 
         report = run_eval(conn, cases, top_k=5)
 
-        # Re-run queries to capture result IDs for diagnosis
-        case_result_ids = {}
-        for i, case in enumerate(cases):
-            results = do_query(conn, case.pick_query(), top_k=5)
-            case_result_ids[i] = [r.get("id") for r in results]
-
         # Output structured diagnosis for the agent
         failures = []
         for i, cr in enumerate(report.case_results):
@@ -497,7 +490,7 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
                     "case_type": cr.case.case_type,
                     "expected_ids": cr.case.expected_distillation_ids,
                     "anti_ids": cr.case.anti_distillation_ids,
-                    "result_ids": case_result_ids.get(i, []),
+                    "result_ids": cr.result_ids,
                     "relevance_hit": cr.relevance_hit,
                     "precision": cr.precision,
                     "noise": cr.noise,

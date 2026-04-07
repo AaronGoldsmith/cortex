@@ -46,6 +46,7 @@ class CaseResult:
     precision: float  # what fraction of results were relevant?
     noise: float  # what fraction matched anti-keywords?
     top_result_preview: str  # first result content truncated
+    result_ids: list[int] = field(default_factory=list)  # IDs returned by query
     llm_relevance: float | None = None  # avg LLM relevance score (1-5) across results
     llm_faithfulness: float | None = None  # avg LLM faithfulness score (1-5) across results
 
@@ -148,7 +149,7 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
     if case.expected_distillation_ids:
         hit_count = sum(1 for rid in result_ids if rid in case.expected_distillation_ids)
         relevance_hit = hit_count > 0
-        precision = hit_count / len(case.expected_distillation_ids)  # recall of expected IDs
+        precision = hit_count / len(case.expected_distillation_ids)
         noisy_count = sum(1 for rid in result_ids if rid in case.anti_distillation_ids)
         noise = noisy_count / total if total else 0.0
         return CaseResult(
@@ -157,6 +158,7 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
             precision=min(precision, 1.0),
             noise=noise,
             top_result_preview=top_preview,
+            result_ids=result_ids,
         )
 
     # Hard negative: source distillation should NOT appear
@@ -164,10 +166,11 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
         bad_hits = sum(1 for rid in result_ids if rid in case.anti_distillation_ids)
         return CaseResult(
             case=case,
-            relevance_hit=bad_hits == 0,  # "pass" means the bad ID was NOT found
+            relevance_hit=bad_hits == 0,
             precision=1.0 if bad_hits == 0 else 0.0,
             noise=bad_hits / total if total else 0.0,
             top_result_preview=top_preview,
+            result_ids=result_ids,
         )
 
     # Keyword-based matching (legacy eval cases)
@@ -186,6 +189,7 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
         precision=relevant_count / total,
         noise=noisy_count / total,
         top_result_preview=top_preview,
+        result_ids=result_ids,
     )
 
 
