@@ -284,25 +284,29 @@ def test_distill_with_context_window(db, session_file):
 
 
 def test_ingest_resolves_turn_index(db, session_file, tmp_path):
-    """ingest_history should resolve turn_index when projects_dir is provided."""
+    """ingest_history reads from projects_dir and assigns turn_index per user prompt.
+
+    The legacy ``history.jsonl`` path is bypassed when a usable projects_dir
+    exists — ClaudeProjectsProvider walks the per-session JSONLs directly and
+    assigns turn_index from their order.
+    """
     _, session_id, projects_dir = session_file
     from cortex.ingest import ingest_history
 
     history_path = tmp_path / "history.jsonl"
     state_path = tmp_path / "ingest_state.json"
-
-    # Create a history entry that matches a turn in our session
-    entry = {
-        "display": "The session tokens are stored wrong",
-        "sessionId": session_id,
-        "project": "test-project",
-    }
-    history_path.write_text(json.dumps(entry) + "\n")
+    history_path.write_text("")  # not used but the legacy facade still accepts it
 
     stats = ingest_history(db, history_path, state_path, projects_dir=projects_dir)
-    assert stats["ingested"] == 1
+    # The fixture has 3 real user prompts in the session JSONL.
+    assert stats["ingested"] == 3
 
-    # Check that turn_index was resolved
-    row = db.execute("SELECT turn_index, session_id FROM entries").fetchone()
-    assert row[0] == 1, f"Expected turn_index=1, got {row[0]}"
-    assert row[1] == session_id
+    rows = db.execute(
+        "SELECT turn_index, session_id, content FROM entries "
+        "WHERE session_id = ? ORDER BY turn_index",
+        (session_id,),
+    ).fetchall()
+    assert [r[0] for r in rows] == [0, 1, 2]
+    assert all(r[1] == session_id for r in rows)
+    # The middle prompt is the auth-tokens one from the fixture.
+    assert "session tokens" in rows[1][2]
