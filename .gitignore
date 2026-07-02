@@ -10,3 +10,5 @@ build/
 viz_data.json
 settings.local.json
 distill_viz.html
+
+learnings.md
