@@ -28,6 +28,9 @@ class EvalCase:
     description: str  # human-readable description of what this tests
     answer: str = ""  # ground truth answer (for Q&A evals)
     query_variants: list[str] = field(default_factory=list)  # paraphrased alternatives
+    expected_distillation_ids: list[int] = field(default_factory=list)  # distillation IDs that SHOULD appear
+    anti_distillation_ids: list[int] = field(default_factory=list)  # distillation IDs that should NOT appear
+    case_type: str = "keyword"  # "keyword", "single", "cluster", "hard_negative"
 
     def pick_query(self) -> str:
         """Return a randomly selected query variant, or the primary query."""
@@ -40,9 +43,10 @@ class EvalCase:
 class CaseResult:
     case: EvalCase
     relevance_hit: bool  # did any result contain expected keywords?
-    precision: float  # what fraction of results were relevant?
+    precision: float  # keyword cases: fraction of results relevant; ID cases: fraction of expected IDs retrieved (recall@k)
     noise: float  # what fraction matched anti-keywords?
     top_result_preview: str  # first result content truncated
+    result_ids: list[int] = field(default_factory=list)  # IDs returned by query
     llm_relevance: float | None = None  # avg LLM relevance score (1-5) across results
     llm_faithfulness: float | None = None  # avg LLM faithfulness score (1-5) across results
 
@@ -100,11 +104,14 @@ def load_eval_cases(path: Path) -> list[EvalCase]:
     return [
         EvalCase(
             query=c["query"],
-            expected_keywords=c["expected_keywords"],
+            expected_keywords=c.get("expected_keywords", []),
             anti_keywords=c.get("anti_keywords", []),
             description=c.get("description", c["query"]),
             answer=c.get("answer", ""),
             query_variants=c.get("query_variants", []),
+            expected_distillation_ids=c.get("expected_distillation_ids", []),
+            anti_distillation_ids=c.get("anti_distillation_ids", []),
+            case_type=c.get("case_type", "keyword"),
         )
         for c in data
     ]
@@ -134,9 +141,45 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
             top_result_preview="",
         )
 
+    result_ids = [r.get("id") for r in results]
+    total = len(results)
+    top_preview = results[0].get("content", "")[:120] if results else ""
+
+    # ID-based matching (new eval cases)
+    if case.expected_distillation_ids:
+        hit_count = sum(1 for rid in result_ids if rid in case.expected_distillation_ids)
+        relevance_hit = hit_count > 0
+        # Recall over expected IDs, reported via the precision field. True
+        # precision (hits / retrieved) would saturate at 1/top_k for the
+        # common single-expected-ID case and break the shared 0.4 diagnose
+        # threshold; ranking noise is captured separately by `noise`.
+        precision = hit_count / len(case.expected_distillation_ids)
+        noisy_count = sum(1 for rid in result_ids if rid in case.anti_distillation_ids)
+        noise = noisy_count / total if total else 0.0
+        return CaseResult(
+            case=case,
+            relevance_hit=relevance_hit,
+            precision=min(precision, 1.0),
+            noise=noise,
+            top_result_preview=top_preview,
+            result_ids=result_ids,
+        )
+
+    # Hard negative: source distillation should NOT appear
+    if case.anti_distillation_ids and not case.expected_distillation_ids:
+        bad_hits = sum(1 for rid in result_ids if rid in case.anti_distillation_ids)
+        return CaseResult(
+            case=case,
+            relevance_hit=bad_hits == 0,
+            precision=1.0 if bad_hits == 0 else 0.0,
+            noise=bad_hits / total if total else 0.0,
+            top_result_preview=top_preview,
+            result_ids=result_ids,
+        )
+
+    # Keyword-based matching (legacy eval cases)
     relevant_count = 0
     noisy_count = 0
-
     for r in results:
         content = r.get("content", "")
         if _content_matches_any(content, case.expected_keywords):
@@ -144,15 +187,13 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
         if case.anti_keywords and _content_matches_any(content, case.anti_keywords):
             noisy_count += 1
 
-    total = len(results)
-    top_preview = results[0].get("content", "")[:120] if results else ""
-
     return CaseResult(
         case=case,
         relevance_hit=relevant_count > 0,
         precision=relevant_count / total,
         noise=noisy_count / total,
         top_result_preview=top_preview,
+        result_ids=result_ids,
     )
 
 

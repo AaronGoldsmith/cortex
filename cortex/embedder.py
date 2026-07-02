@@ -14,7 +14,8 @@ def get_model():
     """Load and return the sentence-transformers model (lazy singleton)."""
     global _model
     if _model is None:
-        print(f"Loading embedding model '{EMBEDDING_MODEL}' (first time may download)...")
+        import sys
+        print(f"Loading embedding model '{EMBEDDING_MODEL}'...", file=sys.stderr)
         from sentence_transformers import SentenceTransformer
         _model = SentenceTransformer(EMBEDDING_MODEL)
     return _model

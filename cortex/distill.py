@@ -300,11 +300,14 @@ def _default_llm_call(prompt):
             "and ensure 'claude' is available in your shell."
         )
     # todo: experiment with using two additional flags for constructing json schema
+    # Pass prompt via stdin to avoid Windows ~8K argv length limit (WinError 206).
     result = subprocess.run(
-        ["claude", "--agent", "signal-distiller", "--no-session-persistence", "-p", prompt],
+        ["claude", "--agent", "signal-distiller", "--no-session-persistence", "-p"],
+        input=prompt,
         capture_output=True,
         text=True,
         timeout=200,
+        encoding="utf-8",
     )
     if result.returncode != 0:
         raise RuntimeError(f"Claude CLI failed: {result.stderr}")

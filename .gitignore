@@ -7,3 +7,8 @@ build/
 *.db
 .env
 .claude/agent-memory/
+viz_data.json
+settings.local.json
+distill_viz.html
+
+learnings.md

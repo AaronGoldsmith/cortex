@@ -48,12 +48,19 @@ def run_provider_ingest(conn, provider) -> dict:
 
 
 def ingest_history(conn, history_path: Path, state_path: Path, projects_dir: Path = None) -> dict:
-    """Ingest new lines from history.jsonl into the ledger.
+    """Ingest Claude Code session activity into the ledger.
 
-    Backward-compatible facade — delegates to ClaudeHistoryProvider.
-    Returns dict with keys: ingested, skipped, errors.
+    Primary path is ``ClaudeProjectsProvider`` reading per-session JSONLs from
+    ``projects_dir``. The legacy ``history.jsonl`` reader runs only as a
+    fallback when no projects directory is available — recent Claude Code
+    versions stopped writing to that file. Returns dict with keys:
+    ingested, skipped, errors.
     """
-    from cortex.providers.claude import ClaudeHistoryProvider
+    from cortex.providers.claude import ClaudeHistoryProvider, ClaudeProjectsProvider
+
+    if projects_dir is not None and any(Path(projects_dir).glob("*/*.jsonl")):
+        provider = ClaudeProjectsProvider(projects_dir=projects_dir)
+        return run_provider_ingest(conn, provider)
 
     provider = ClaudeHistoryProvider(
         history_path=history_path,

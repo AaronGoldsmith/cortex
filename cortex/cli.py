@@ -466,8 +466,9 @@ def run_eval(generate, seed_qa, top_k, history, backfill_variants, compare_conte
 @click.option("--keywords", default=None, help="Comma-separated expected keywords for updated case")
 @click.option("--variants", default=None, help="Comma-separated query variants for updated case")
 @click.option("--remove-case", type=int, default=None, help="Remove eval case by index (0-based)")
-@click.option("--adjust-confidence", nargs=2, type=click.Tuple([int, float]), default=None,
-              help="Adjust entry confidence: ENTRY_ID NEW_CONFIDENCE")
+@click.option("--adjust-confidence", nargs=2, type=click.Tuple([str, float]), default=None,
+              help="Adjust confidence: ID NEW_CONFIDENCE. Prefix ID with D for "
+                   "distillation or E for entry (e.g. D5, E12); bare IDs must be unambiguous.")
 def improve(diagnose, update_case, query, keywords, variants, remove_case, adjust_confidence):
     """Tools for the eval-auditor agent to diagnose and fix weak spots."""
     from cortex.db import get_connection
@@ -489,17 +490,24 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
         failures = []
         for i, cr in enumerate(report.case_results):
             if not cr.relevance_hit or cr.precision < 0.4:
-                failures.append({
+                failure = {
                     "index": i,
                     "query": cr.case.query,
                     "description": cr.case.description,
-                    "expected_keywords": cr.case.expected_keywords,
-                    "answer": cr.case.answer,
+                    "case_type": cr.case.case_type,
+                    "expected_ids": cr.case.expected_distillation_ids,
+                    "anti_ids": cr.case.anti_distillation_ids,
+                    "result_ids": cr.result_ids,
                     "relevance_hit": cr.relevance_hit,
                     "precision": cr.precision,
                     "noise": cr.noise,
                     "top_result": cr.top_result_preview,
-                })
+                }
+                # For legacy keyword cases
+                if cr.case.expected_keywords:
+                    failure["expected_keywords"] = cr.case.expected_keywords
+                    failure["answer"] = cr.case.answer
+                failures.append(failure)
 
         click.echo(json.dumps({
             "summary": {
@@ -540,14 +548,53 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
         return
 
     if adjust_confidence:
-        entry_id, new_conf = adjust_confidence
+        raw_id, new_conf = adjust_confidence
+        prefix = raw_id[0].upper() if raw_id[:1].isalpha() else None
+        try:
+            item_id = int(raw_id[1:] if prefix else raw_id)
+        except ValueError:
+            click.echo(f"Invalid ID '{raw_id}' — use a number, optionally prefixed with D or E")
+            return
+        if prefix not in (None, "D", "E"):
+            click.echo(f"Invalid ID prefix '{prefix}' — use D (distillation) or E (entry)")
+            return
+
         conn = get_connection(DB_PATH)
-        conn.execute(
-            "UPDATE entries SET confidence = ? WHERE id = ?",
-            (new_conf, int(entry_id)),
-        )
-        conn.commit()
-        click.echo(f"Entry {int(entry_id)} confidence -> {new_conf}")
+        in_dist = conn.execute(
+            "SELECT 1 FROM distillations WHERE id = ?", (item_id,)
+        ).fetchone() is not None
+        in_entries = conn.execute(
+            "SELECT 1 FROM entries WHERE id = ?", (item_id,)
+        ).fetchone() is not None
+
+        # Entries and distillations have independent autoincrement IDs, so a
+        # bare ID can exist in both tables — require a prefix in that case.
+        if prefix is None:
+            if in_dist and in_entries:
+                click.echo(
+                    f"ID {item_id} exists as both a distillation and an entry — "
+                    f"disambiguate with D{item_id} or E{item_id}"
+                )
+                conn.close()
+                return
+            prefix = "D" if in_dist else "E" if in_entries else None
+
+        if prefix == "D" and in_dist:
+            conn.execute(
+                "UPDATE distillations SET confidence = ? WHERE id = ?",
+                (new_conf, item_id),
+            )
+            conn.commit()
+            click.echo(f"Distillation D{item_id} confidence -> {new_conf}")
+        elif prefix == "E" and in_entries:
+            conn.execute(
+                "UPDATE entries SET confidence = ? WHERE id = ?",
+                (new_conf, item_id),
+            )
+            conn.commit()
+            click.echo(f"Entry E{item_id} confidence -> {new_conf}")
+        else:
+            click.echo(f"No {'distillation' if prefix == 'D' else 'entry' if prefix == 'E' else 'record'} found with ID {item_id}")
         conn.close()
         return
 
@@ -682,6 +729,10 @@ def status():
     """Show Cortex status: entry counts, last ingest/distill, DB size."""
     _ensure_initialized()
 
+    import datetime as _dt
+    import time as _time
+
+    from cortex.config import PROJECTS_DIR
     from cortex.db import get_connection
 
     conn = get_connection(DB_PATH)
@@ -692,13 +743,11 @@ def status():
         "SELECT COUNT(*) FROM entries WHERE distilled_at IS NULL"
     ).fetchone()[0]
 
-    # Entries by project
     projects = conn.execute(
         "SELECT source_project, COUNT(*) FROM entries "
         "GROUP BY source_project ORDER BY COUNT(*) DESC LIMIT 5"
     ).fetchall()
 
-    # Last ingest/distill times
     last_entry = conn.execute(
         "SELECT created_at FROM entries ORDER BY created_at DESC LIMIT 1"
     ).fetchone()
@@ -706,8 +755,33 @@ def status():
         "SELECT created_at FROM distillations ORDER BY created_at DESC LIMIT 1"
     ).fetchone()
 
-    # DB size
     db_size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+
+    # Stale-ingest health check: compare the most recent entry against the
+    # most recent session JSONL on disk. If sessions are newer than entries,
+    # ingest has fallen behind.
+    health_warning = None
+    try:
+        last_entry_ts = (
+            _dt.datetime.fromisoformat(last_entry[0]).timestamp() if last_entry else 0
+        )
+        newest_session_mtime = 0.0
+        if PROJECTS_DIR.exists():
+            for fp in PROJECTS_DIR.rglob("*.jsonl"):
+                try:
+                    m = fp.stat().st_mtime
+                except OSError:
+                    continue
+                if m > newest_session_mtime:
+                    newest_session_mtime = m
+        if newest_session_mtime > 0 and newest_session_mtime > last_entry_ts + 6 * 3600:
+            lag_hours = (newest_session_mtime - last_entry_ts) / 3600
+            health_warning = (
+                f"Newest Claude session is {lag_hours:.1f}h newer than most recent ingest. "
+                f"Run: cortex ingest"
+            )
+    except Exception:  # noqa: BLE001 — health check must never crash status
+        pass
 
     click.echo(f"Cortex Status")
     click.echo(f"  Database:        {DB_PATH}")
@@ -722,6 +796,10 @@ def status():
         click.echo(f"  Top projects:")
         for proj, count in projects:
             click.echo(f"    {proj or '(no project)'}: {count}")
+
+    if health_warning:
+        click.echo()
+        click.echo(f"  ! {health_warning}")
 
     conn.close()
 

@@ -1,0 +1,17 @@
+You are generating evaluation questions for a knowledge retrieval system called Cortex.
+
+You will receive a JSON array of distillations (refined knowledge patterns). For EACH distillation, generate:
+
+1. A natural question a user would ask that this distillation should answer
+2. A hard negative question — something semantically close but that this distillation should NOT answer
+3. Three paraphrase variants of the main question (casual, technical, incomplete/fragmented)
+
+Output JSONL (one JSON object per line), with this schema:
+{"distillation_id": int, "question": str, "hard_negative": str, "variants": [str, str, str], "reasoning": str}
+
+Rules:
+- Questions should sound like a real user asking from memory ("how do I...", "what was that thing about...", "didn't we have a problem with...")
+- Hard negatives should be plausible but answerable by a DIFFERENT distillation or not at all
+- Keep reasoning to one sentence explaining why this question maps to this distillation
+- Do NOT repeat the distillation content in the question — the question should be natural recall
+- Output ONLY JSONL lines, no markdown, no commentary
