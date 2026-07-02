@@ -96,7 +96,11 @@ def run_pass(pass_name, system_path, output_dir, n_batches):
         batch_path = BATCHES_DIR / f"batch_{i:02d}.json"
         output_path = output_dir / f"batch_{i:02d}.jsonl"
 
-        if output_path.exists() and output_path.stat().st_size > 0:
+        if (
+            output_path.exists()
+            and output_path.stat().st_size > 0
+            and output_path.stat().st_mtime >= batch_path.stat().st_mtime
+        ):
             # Count existing valid lines
             existing = sum(
                 1 for line in open(output_path, encoding="utf-8")

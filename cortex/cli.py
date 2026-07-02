@@ -466,8 +466,9 @@ def run_eval(generate, seed_qa, top_k, history, backfill_variants, compare_conte
 @click.option("--keywords", default=None, help="Comma-separated expected keywords for updated case")
 @click.option("--variants", default=None, help="Comma-separated query variants for updated case")
 @click.option("--remove-case", type=int, default=None, help="Remove eval case by index (0-based)")
-@click.option("--adjust-confidence", nargs=2, type=click.Tuple([int, float]), default=None,
-              help="Adjust entry confidence: ENTRY_ID NEW_CONFIDENCE")
+@click.option("--adjust-confidence", nargs=2, type=click.Tuple([str, float]), default=None,
+              help="Adjust confidence: ID NEW_CONFIDENCE. Prefix ID with D for "
+                   "distillation or E for entry (e.g. D5, E12); bare IDs must be unambiguous.")
 def improve(diagnose, update_case, query, keywords, variants, remove_case, adjust_confidence):
     """Tools for the eval-auditor agent to diagnose and fix weak spots."""
     from cortex.db import get_connection
@@ -547,25 +548,53 @@ def improve(diagnose, update_case, query, keywords, variants, remove_case, adjus
         return
 
     if adjust_confidence:
-        item_id, new_conf = adjust_confidence
-        item_id = int(item_id)
+        raw_id, new_conf = adjust_confidence
+        prefix = raw_id[0].upper() if raw_id[:1].isalpha() else None
+        try:
+            item_id = int(raw_id[1:] if prefix else raw_id)
+        except ValueError:
+            click.echo(f"Invalid ID '{raw_id}' — use a number, optionally prefixed with D or E")
+            return
+        if prefix not in (None, "D", "E"):
+            click.echo(f"Invalid ID prefix '{prefix}' — use D (distillation) or E (entry)")
+            return
+
         conn = get_connection(DB_PATH)
-        # Try distillations first, then entries
-        row = conn.execute("SELECT id FROM distillations WHERE id = ?", (item_id,)).fetchone()
-        if row:
+        in_dist = conn.execute(
+            "SELECT 1 FROM distillations WHERE id = ?", (item_id,)
+        ).fetchone() is not None
+        in_entries = conn.execute(
+            "SELECT 1 FROM entries WHERE id = ?", (item_id,)
+        ).fetchone() is not None
+
+        # Entries and distillations have independent autoincrement IDs, so a
+        # bare ID can exist in both tables — require a prefix in that case.
+        if prefix is None:
+            if in_dist and in_entries:
+                click.echo(
+                    f"ID {item_id} exists as both a distillation and an entry — "
+                    f"disambiguate with D{item_id} or E{item_id}"
+                )
+                conn.close()
+                return
+            prefix = "D" if in_dist else "E" if in_entries else None
+
+        if prefix == "D" and in_dist:
             conn.execute(
                 "UPDATE distillations SET confidence = ? WHERE id = ?",
                 (new_conf, item_id),
             )
             conn.commit()
             click.echo(f"Distillation D{item_id} confidence -> {new_conf}")
-        else:
+        elif prefix == "E" and in_entries:
             conn.execute(
                 "UPDATE entries SET confidence = ? WHERE id = ?",
                 (new_conf, item_id),
             )
             conn.commit()
             click.echo(f"Entry E{item_id} confidence -> {new_conf}")
+        else:
+            click.echo(f"No {'distillation' if prefix == 'D' else 'entry' if prefix == 'E' else 'record'} found with ID {item_id}")
         conn.close()
         return
 

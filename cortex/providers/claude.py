@@ -207,6 +207,24 @@ def _is_user_prompt_line(d: dict) -> bool:
     return True
 
 
+def _counts_as_session_turn(d: dict) -> bool:
+    """True if the session parser counts this row as a user turn.
+
+    Mirrors ``cortex.sessions.read_session_turns()``: any user row whose
+    content is a non-empty string advances the turn index — including short
+    fragments and CLI-injected rows that ``_is_user_prompt_line`` skips for
+    ingestion. Keeping this in sync is what makes stored ``turn_index``
+    values valid lookups into the session parser's output.
+    """
+    msg = d.get("message", {})
+    if not isinstance(msg, dict):
+        return False
+    if d.get("type") != "user" and msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    return isinstance(content, str) and bool(content.strip())
+
+
 # ---------------------------------------------------------------------------
 # New default provider — reads ~/.claude/projects/**/*.jsonl
 # ---------------------------------------------------------------------------
@@ -304,20 +322,21 @@ class ClaudeProjectsProvider:
                         except json.JSONDecodeError:
                             continue
 
-                        if not _is_user_prompt_line(d):
+                        if not _counts_as_session_turn(d):
                             continue
 
-                        content = d["message"]["content"].strip()
-
-                        yield IngestEntry(
-                            content=content,
-                            entry_type="raw",
-                            source_model="claude",
-                            source_project=project_name,
-                            session_id=session_id,
-                            confidence=1.0,
-                            turn_index=turn_index,
-                        )
+                        # Every session-parser turn advances the index, but
+                        # only real prompts are ingested.
+                        if _is_user_prompt_line(d):
+                            yield IngestEntry(
+                                content=d["message"]["content"].strip(),
+                                entry_type="raw",
+                                source_model="claude",
+                                source_project=project_name,
+                                session_id=session_id,
+                                confidence=1.0,
+                                turn_index=turn_index,
+                            )
                         turn_index += 1
             except OSError as e:
                 log.warning("Failed reading %s: %s", session_path, e)
@@ -336,7 +355,7 @@ class ClaudeProjectsProvider:
 
     @staticmethod
     def _count_prior_user_prompts(session_path: Path, byte_offset: int) -> int:
-        """Count user-prompt lines before ``byte_offset`` to seed turn_index."""
+        """Count session-parser user turns before ``byte_offset`` to seed turn_index."""
         if byte_offset <= 0:
             return 0
         count = 0
@@ -351,7 +370,7 @@ class ClaudeProjectsProvider:
                         d = json.loads(raw.decode("utf-8", errors="replace"))
                     except json.JSONDecodeError:
                         continue
-                    if _is_user_prompt_line(d):
+                    if _counts_as_session_turn(d):
                         count += 1
         except OSError:
             return 0

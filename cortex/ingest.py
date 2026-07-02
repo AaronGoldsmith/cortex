@@ -58,7 +58,7 @@ def ingest_history(conn, history_path: Path, state_path: Path, projects_dir: Pat
     """
     from cortex.providers.claude import ClaudeHistoryProvider, ClaudeProjectsProvider
 
-    if projects_dir is not None and Path(projects_dir).exists():
+    if projects_dir is not None and any(Path(projects_dir).glob("*/*.jsonl")):
         provider = ClaudeProjectsProvider(projects_dir=projects_dir)
         return run_provider_ingest(conn, provider)
 

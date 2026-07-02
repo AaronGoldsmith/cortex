@@ -43,7 +43,7 @@ class EvalCase:
 class CaseResult:
     case: EvalCase
     relevance_hit: bool  # did any result contain expected keywords?
-    precision: float  # what fraction of results were relevant?
+    precision: float  # keyword cases: fraction of results relevant; ID cases: fraction of expected IDs retrieved (recall@k)
     noise: float  # what fraction matched anti-keywords?
     top_result_preview: str  # first result content truncated
     result_ids: list[int] = field(default_factory=list)  # IDs returned by query
@@ -149,6 +149,10 @@ def _eval_single(results: list[dict], case: EvalCase) -> CaseResult:
     if case.expected_distillation_ids:
         hit_count = sum(1 for rid in result_ids if rid in case.expected_distillation_ids)
         relevance_hit = hit_count > 0
+        # Recall over expected IDs, reported via the precision field. True
+        # precision (hits / retrieved) would saturate at 1/top_k for the
+        # common single-expected-ID case and break the shared 0.4 diagnose
+        # threshold; ranking noise is captured separately by `noise`.
         precision = hit_count / len(case.expected_distillation_ids)
         noisy_count = sum(1 for rid in result_ids if rid in case.anti_distillation_ids)
         noise = noisy_count / total if total else 0.0
