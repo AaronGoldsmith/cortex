@@ -75,16 +75,27 @@ def write_entry(content, entry_type, source_model, source_project, confidence):
 @click.argument("text")
 @click.option("-k", "--top-k", default=DEFAULT_TOP_K, help="Number of results")
 @click.option("--project", default=None, help="Filter by project path")
-def query(text, top_k, project):
+@click.option("--include-raw", is_flag=True,
+              help="Also search raw entries that have already been distilled")
+def query(text, top_k, project, include_raw):
     """Search the knowledge ledger."""
     from cortex.db import get_connection
-    from cortex.query import format_results
+    from cortex.query import format_results, staleness
     from cortex.query import query as do_query
 
     _ensure_initialized()
     conn = get_connection(DB_PATH)
-    results = do_query(conn, text, top_k=top_k, project_filter=project)
+    results = do_query(
+        conn, text, top_k=top_k, project_filter=project, include_raw=include_raw
+    )
     click.echo(format_results(results))
+    undistilled, last_distill = staleness(conn)
+    if undistilled > 100:
+        click.echo(
+            f"Note: {undistilled} entries undistilled (last distill: "
+            f"{last_distill or 'never'}). Run 'cortex distill' to refine them.",
+            err=True,
+        )
     conn.close()
 
 
