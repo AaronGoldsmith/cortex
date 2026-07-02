@@ -75,21 +75,32 @@ def write_entry(content, entry_type, source_model, source_project, confidence):
 @click.argument("text")
 @click.option("-k", "--top-k", default=DEFAULT_TOP_K, help="Number of results")
 @click.option("--project", default=None, help="Filter by project path")
-def query(text, top_k, project):
+@click.option("--include-raw", is_flag=True,
+              help="Also search raw entries that have already been distilled")
+def query(text, top_k, project, include_raw):
     """Search the knowledge ledger."""
     from cortex.db import get_connection
-    from cortex.query import format_results
+    from cortex.query import format_results, staleness
     from cortex.query import query as do_query
 
     _ensure_initialized()
     conn = get_connection(DB_PATH)
-    results = do_query(conn, text, top_k=top_k, project_filter=project)
+    results = do_query(
+        conn, text, top_k=top_k, project_filter=project, include_raw=include_raw
+    )
     click.echo(format_results(results))
+    undistilled, last_distill = staleness(conn)
+    if undistilled > 100:
+        click.echo(
+            f"Note: {undistilled} entries undistilled (last distill: "
+            f"{last_distill or 'never'}). Run 'cortex distill' to refine them.",
+            err=True,
+        )
     conn.close()
 
 
 @main.command()
-@click.option("--source", type=click.Choice(["claude", "goose", "all"]), default="claude",
+@click.option("--source", type=click.Choice(["claude", "codex", "goose", "all"]), default="claude",
               help="Data source to ingest from (default: claude)")
 @click.option("--background", is_flag=True, help="Run in background (for hooks)")
 @click.option("--memory", is_flag=True, help="Also ingest .claude/projects/*/memory/*.md files")
@@ -110,7 +121,7 @@ def ingest(source, background, memory, subagents, ingest_all, backfill_turns):
         else:
             popen_kwargs["start_new_session"] = True
         subprocess.Popen(
-            [sys.executable, "-m", "cortex.cli", "ingest"],
+            [sys.executable, "-m", "cortex.cli", "ingest", "--source", source],
             **popen_kwargs,
         )
         return
