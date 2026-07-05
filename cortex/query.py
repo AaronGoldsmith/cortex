@@ -20,8 +20,11 @@ log = logging.getLogger(__name__)
 def query(conn, text, top_k=DEFAULT_TOP_K, project_filter=None, include_raw=False):
     """Search the ledger for relevant knowledge.
 
-    By default searches distillations only (refined knowledge). Raw entries
-    are noisy user messages — use include_raw=True or `cortex trace` for lineage.
+    Searches distillations (refined knowledge) plus undistilled raw entries —
+    the "fresh window" of knowledge the distiller hasn't processed yet.
+    Without it, everything since the last distill run is invisible.
+    Use include_raw=True to search all raw entries regardless of
+    distillation status, or `cortex trace` for lineage.
 
     Returns a ranked list of results combining semantic similarity,
     confidence, and recency.
@@ -38,26 +41,54 @@ def query(conn, text, top_k=DEFAULT_TOP_K, project_filter=None, include_raw=Fals
             "confidence, created_at, context_window FROM distillations WHERE id = ?",
             (dist_id,),
         ).fetchone()
-        if row:
-            result = _score_result(row, distance, kind="distillation")
-            result["source_context"] = _get_source_context(conn, dist_id, row[7] or 0)
-            results.append(result)
+        if not row:
+            continue
+        if project_filter and not _distillation_in_project(conn, dist_id, project_filter):
+            continue
+        result = _score_result(row, distance, kind="distillation")
+        result["source_context"] = _get_source_context(conn, dist_id, row[7] or 0)
+        results.append(result)
 
-    # Optionally include raw entries (for backwards compat / debugging)
-    if include_raw:
-        entry_hits = vector_search(conn, query_embedding, "entry_vec", top_k * 2)
-        for entry_id, distance in entry_hits:
-            row = conn.execute(
-                "SELECT id, content, entry_type, source_model, source_project, "
-                "confidence, created_at FROM entries WHERE id = ?",
-                (entry_id,),
-            ).fetchone()
-            if row and (project_filter is None or row[4] == project_filter):
-                results.append(_score_result(row, distance, kind="entry"))
+    # Raw entries: undistilled ones by default (fresh window), all with include_raw
+    entry_hits = vector_search(conn, query_embedding, "entry_vec", top_k * 2)
+    for entry_id, distance in entry_hits:
+        row = conn.execute(
+            "SELECT id, content, entry_type, source_model, source_project, "
+            "confidence, created_at, distilled_at FROM entries WHERE id = ?",
+            (entry_id,),
+        ).fetchone()
+        if not row:
+            continue
+        if not include_raw and row[7] is not None:
+            continue  # already distilled — its knowledge lives in a distillation
+        if project_filter and row[4] != project_filter:
+            continue
+        results.append(_score_result(row, distance, kind="entry"))
 
     # Sort by combined score descending
     results.sort(key=lambda r: r["score"], reverse=True)
     return results[:top_k]
+
+
+def _distillation_in_project(conn, distillation_id, project):
+    """A distillation belongs to a project if any source entry came from it."""
+    row = conn.execute(
+        "SELECT 1 FROM lineage l JOIN entries e ON l.entry_id = e.id "
+        "WHERE l.distillation_id = ? AND e.source_project = ? LIMIT 1",
+        (distillation_id, project),
+    ).fetchone()
+    return row is not None
+
+
+def staleness(conn):
+    """Return (undistilled_count, last_distill_at) for staleness reporting."""
+    undistilled = conn.execute(
+        "SELECT COUNT(*) FROM entries WHERE distilled_at IS NULL"
+    ).fetchone()[0]
+    last_distill = conn.execute(
+        "SELECT MAX(created_at) FROM distillations"
+    ).fetchone()[0]
+    return undistilled, last_distill
 
 
 def _score_result(row, distance, kind):

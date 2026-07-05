@@ -15,6 +15,7 @@ def _ensure_registered():
     if _PROVIDER_FACTORIES:
         return
     from cortex.providers.claude import ClaudeHistoryProvider, ClaudeProjectsProvider  # noqa: F401
+    from cortex.providers.codex import CodexProvider  # noqa: F401
     from cortex.providers.goose import GooseProvider  # noqa: F401
 
 
